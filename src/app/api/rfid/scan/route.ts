@@ -1,48 +1,84 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ref, get, update, set } from "firebase/database";
+import { database } from "@/lib/firebase";
 
 export async function POST(req: NextRequest) {
-  const body = await req.json();
-  const { cardUid, fare } = body;
+  try {
+    const body = await req.json();
+    const { cardUid, fare } = body;
 
-  if (!cardUid) {
-    return NextResponse.json({ success: false, message: "RFID Card UID required" }, { status: 400 });
-  }
+    if (!cardUid) {
+      return NextResponse.json({ success: false, message: "RFID Card UID required" }, { status: 400 });
+    }
 
-  // Simulate scan lookup
-  const passengers: Record<string, { name: string; email: string; balance: number }> = {
-    "RFID-4821": { name: "Abebe Worku", email: "abebe@mail.com", balance: 450 },
-    "RFID-7193": { name: "Sara Tadesse", email: "sara@mail.com", balance: 1200 },
-    "RFID-5567": { name: "Hana Bekele", email: "hana@mail.com", balance: 820 },
-    "RFID-8901": { name: "Yonas Gebre", email: "yonas@mail.com", balance: 340 },
-    "RFID-A3F92B": { name: "Demo User", email: "demo@mail.com", balance: 1250 },
-  };
+    const cardRef = ref(database, `cards/${cardUid.toUpperCase()}`);
+    const cardSnapshot = await get(cardRef);
 
-  const match = passengers[cardUid.toUpperCase()];
-  if (!match) {
-    return NextResponse.json({ success: false, message: "Invalid RFID card" }, { status: 404 });
-  }
+    if (!cardSnapshot.exists()) {
+      return NextResponse.json({ success: false, message: "Invalid RFID card" }, { status: 404 });
+    }
 
-  const tripFare = fare || 15;
-  if (match.balance < tripFare) {
+    const card = cardSnapshot.val();
+    const tripFare = fare || 15;
+
+    if (card.balance < tripFare) {
+      return NextResponse.json({
+        success: false,
+        message: `Insufficient balance. Current: ${card.balance} ETB, Required: ${tripFare} ETB. Please recharge.`,
+      }, { status: 400 });
+    }
+
+    const balanceAfter = card.balance - tripFare;
+
+    // Update card balance
+    const lastTapAt = new Date().toISOString();
+    await update(cardRef, {
+      balance: balanceAfter,
+      lastTapAt
+    });
+
+    // Find and update matching user profile if mapped
+    const usersRef = ref(database, "users");
+    const usersSnapshot = await get(usersRef);
+    if (usersSnapshot.exists()) {
+      usersSnapshot.forEach((child) => {
+        const user = child.val();
+        if (user.rfidCardUid?.toUpperCase() === cardUid.toUpperCase()) {
+          update(ref(database, `users/${user.id}`), { balance: balanceAfter });
+        }
+      });
+    }
+
+    // Write log to bus_logs for real-time dashboard listeners
+    const logId = `log-${Date.now()}`;
+    const newLog = {
+      event_type: "card_tap",
+      card_uid: cardUid.toUpperCase(),
+      passenger_count: 1,
+      latitude: 9.0192,
+      longitude: 38.7525,
+      timestamp: Math.floor(Date.now() / 1000),
+      bus_id: "AA-001",
+      fare: tripFare,
+      passenger_name: card.name || "RFID Rider",
+    };
+    await set(ref(database, `bus_logs/${logId}`), newLog);
+
     return NextResponse.json({
-      success: false,
-      message: `Insufficient balance. Current: ${match.balance} ETB, Required: ${tripFare} ETB. Please recharge.`,
-    }, { status: 400 });
-  }
-
-  const balanceAfter = match.balance - tripFare;
-
-  return NextResponse.json({
-    success: true,
-    message: "Fare deducted",
-    data: {
-      passenger: { name: match.name, email: match.email },
-      card: {
-        cardUid,
-        balanceBefore: match.balance,
-        balanceAfter,
-        fareDeducted: tripFare,
+      success: true,
+      message: "Fare deducted",
+      data: {
+        passenger: { name: card.name || "RFID Rider", email: card.email || "" },
+        card: {
+          cardUid,
+          balanceBefore: card.balance,
+          balanceAfter,
+          fareDeducted: tripFare,
+        },
       },
-    },
-  });
+    });
+  } catch (error) {
+    console.error("[RFID Scan API] Error:", error);
+    return NextResponse.json({ success: false, message: (error as Error).message }, { status: 500 });
+  }
 }

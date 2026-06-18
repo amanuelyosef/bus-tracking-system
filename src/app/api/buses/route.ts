@@ -1,21 +1,29 @@
-/**
- * This Next.js API route is intentionally disabled.
- *
- * Bus data is served directly by the Express backend at:
- *   GET http://localhost:5000/api/buses
- *
- * The live transit map uses the addis-ababa-routes constants for the
- * visual simulation layer; real bus fleet data comes from the Express backend.
- */
 import { NextResponse } from "next/server";
+import { ref, get } from "firebase/database";
+import { database } from "@/lib/firebase";
+import { seedDatabase } from "@/lib/firebase-seed";
 
 export async function GET() {
-  return NextResponse.json(
-    {
-      success: false,
-      message:
-        "This endpoint is disabled. Use the Express backend at /api/buses",
-    },
-    { status: 404 },
-  );
+  try {
+    // Automatically seed database if empty
+    await seedDatabase();
+
+    const busesRef = ref(database, "buses");
+    const snapshot = await get(busesRef);
+
+    const busesList: unknown[] = [];
+    if (snapshot.exists()) {
+      snapshot.forEach((child) => {
+        busesList.push(child.val());
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      data: busesList
+    });
+  } catch (error) {
+    console.error("[Buses API] Error:", error);
+    return NextResponse.json({ success: false, message: (error as Error).message }, { status: 500 });
+  }
 }
